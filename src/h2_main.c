@@ -77,6 +77,7 @@ static void WarpCheck(void);
 
 // EXTERNAL DATA DECLARATIONS ----------------------------------------------
 
+extern int mouselook;
 extern boolean automapactive;
 extern boolean MenuActive;
 extern boolean askforquit;
@@ -325,6 +326,11 @@ static void HandleArgs(void)
     if (p) {
 		sysvideo.resize = true;
 	}
+	p=M_CheckParm ("-mouselook");
+	if (p) {
+		mouselook = 1;
+	}
+
 	p=M_CheckParm ("-flat");
     if (p) {
 		sysvideo.textured_spans = false;
@@ -333,14 +339,10 @@ static void HandleArgs(void)
     if (p) {
 		sysvideo.overlay = sysvideo.resize = true;
 	}
-	p=M_CheckParm ("-yieldcpu");
-    if (p && (p<myargc-1)) {
-		if (strcmp(myargv[p+1],"off")==0) {
-			sysvideo.yield_cpu = false;
-		}
-		if (strcmp(myargv[p+1],"on")==0) {
-			sysvideo.yield_cpu = true;
-		}
+
+	p=M_CheckParm ("-singlebuf");
+    if (p) {
+		sysvideo.doublebuf = false;
 	}
 
 	p=M_CheckParm ("-network");

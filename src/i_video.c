@@ -35,13 +35,22 @@
 void R_InitSpritesData(void);
 void ST_DrawFps(int fps);
 
+/*--- Defines ---*/
+
+#define FRAME_DURATION (1000 / (TICRATE * 2))	/* How much to pause if we are a fast machine */
+
 /*--- Local variables ---*/
 
 static SDL_Surface *sdl_screen, *shadow=NULL;
 static SDL_Color colors[256];
 static SDL_Rect update_area;
 static Uint32 scr_flags;
-static int fps=0, last_fps=0, frame_tick=0;
+/* "fps" collides with the gas register alias for %fpsr when the m68k
+   assembler runs with --register-prefix-optional (needed to assemble
+   this port's bare-register asm under MiNT ELF binutils). Keep the C
+   name, override only the emitted symbol name. */
+static int fps __asm__("fps_counter") = 0;
+static int last_fps=0, frame_tick=0;
 static int new_width=0, new_height=0;
 
 static SDL_Overlay *overlay;
@@ -57,12 +66,7 @@ int num_joystick;
 sysvideo_t sysvideo=
 {
 	SCREENWIDTH, SCREENHEIGHT, 8, SCREENWIDTH,
-	false, false, true, false,
-#ifdef __MINT__
-	false
-#else
-	true
-#endif
+	false, false, true, false, true
 };
 
 /*--- Local functions ---*/
@@ -307,7 +311,8 @@ void I_StartTic(void)
 //
 void I_FinishUpdate (void)
 {
-	int cur_ticks;
+	static int frame_start_tick = 0, frame_end_tick = 0;
+	int cur_ticks, cur_frame_duration;
 
 	// draws little dots on the bottom of the screen
 	if (devparm)
@@ -357,45 +362,56 @@ void I_FinishUpdate (void)
 
                 SDL_DisplayYUVOverlay(overlay, &ov_rect);
 	} else {
-		if (!shadow && SDL_MUSTLOCK(sdl_screen)) {
+		if (SDL_MUSTLOCK(sdl_screen)) {
 			SDL_UnlockSurface(sdl_screen);
 		}
 
 		if (shadow) {
 			SDL_BlitSurface(shadow, NULL, sdl_screen, &update_area);
 		}
-		if (sdl_screen->flags & SDL_DOUBLEBUF) {
-			SDL_Flip(sdl_screen);
-		
-			if (!shadow) {
-				screen = sdl_screen->pixels;
-				R_ExecuteSetViewSize();
-			}
-		} else {
-			SDL_UpdateRects(sdl_screen, 1, &update_area);
+		SDL_Flip(sdl_screen);
+
+		if (SDL_MUSTLOCK(sdl_screen)) {
+			SDL_LockSurface(sdl_screen);
 		}
 
-		if (!shadow && SDL_MUSTLOCK(sdl_screen)) {
-			SDL_LockSurface(sdl_screen);
+		if (sdl_screen->flags & SDL_DOUBLEBUF) {
+			if (!shadow) {
+				screen = sdl_screen->pixels;
+				screen += update_area.y * sdl_screen->pitch;
+				screen += update_area.x;
+
+				R_InitBuffer (scaledviewwidth, viewheight);
+			}
 		}
 	}
 
 	fps++;
-	cur_ticks=SDL_GetTicks();
+	frame_end_tick = cur_ticks = SDL_GetTicks();
 	if (cur_ticks-frame_tick>1000) {
 		frame_tick=cur_ticks;
 		last_fps=fps;
 		fps=0;
 	}
 
-	if (sysvideo.yield_cpu) {
-		I_WaitVBL(1);
+	cur_frame_duration = frame_end_tick - frame_start_tick;
+	if (cur_frame_duration < FRAME_DURATION) {
+		int wait_duration = FRAME_DURATION - cur_frame_duration - 1;
+		if (wait_duration>0) {
+			SDL_Delay(wait_duration);
+		}
 	}
 
 	if (new_width && new_height) {
+		if (!sysvideo.overlay && SDL_MUSTLOCK(sdl_screen)) {
+			SDL_UnlockSurface(sdl_screen);
+		}
+
 		InitSdlMode(new_width, new_height, sysvideo.bpp);
 		new_width = new_height = 0;
 	}
+
+	frame_start_tick = frame_end_tick;
 }
 
 //
@@ -544,10 +560,10 @@ static void InitSdlMode(int width, int height, int bpp)
 
 		 	output_surf = shadow;
 		}
-	}
 
-	if (!sysvideo.overlay && !shadow && SDL_MUSTLOCK(sdl_screen)) {
-		SDL_LockSurface(sdl_screen);
+		if (SDL_MUSTLOCK(sdl_screen)) {
+			SDL_LockSurface(sdl_screen);
+		}
 	}
 
 	/* Preserve aspect ratio */
@@ -576,8 +592,10 @@ static void InitSdlMode(int width, int height, int bpp)
 		}
 
 	 	screen = output_surf->pixels;
-		screen += update_area.y * output_surf->pitch;
-		screen += update_area.x;
+		if (output_surf!=shadow) {
+			screen += update_area.y * output_surf->pitch;
+			screen += update_area.x;
+		}
 
 		sysvideo.width = update_area.w;
 		sysvideo.height = update_area.h;
@@ -605,7 +623,9 @@ void I_InitGraphics(void)
 		return;
 	firsttime = 0;
 
-	scr_flags = SDL_HWSURFACE|SDL_HWPALETTE|SDL_DOUBLEBUF;
+	scr_flags = SDL_HWSURFACE|SDL_HWPALETTE;
+	if (sysvideo.doublebuf)
+		scr_flags |= SDL_DOUBLEBUF;
 	if (sysvideo.fullscreen)
 		scr_flags |= SDL_FULLSCREEN;
 	if (sysvideo.resize)

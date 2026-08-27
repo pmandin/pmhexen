@@ -67,7 +67,7 @@ int I_GetTime (void)
 {
     int			newtics;
     static int		basetime=0;
-
+  
     if (!basetime)
 	basetime = SDL_GetTicks();
     newtics = ((SDL_GetTicks()-basetime)*TICRATE)/1000;
@@ -140,6 +140,13 @@ void I_Init (void)
 	S_Start();
 }
 
+#if defined(__MINT__) && !defined(__mcoldfire__)
+/* TOS has no per-process FPU context, so the rounding mode we set below
+   would outlive the game. MiNT saves/restores it, plain TOS does not. */
+static long	saved_fpcr;
+static boolean	fpcr_changed = false;
+#endif
+
 static void I_InitFpu(void)
 {
 #if defined(__MINT__) && !defined(__mcoldfire__)
@@ -161,14 +168,26 @@ static void I_InitFpu(void)
 	FixedDiv2 = FixedDiv2020;
 
 	if (cpu_cookie==60) {
-		if ((fpu_cookie>>16) & 0xfffe) == 16) {
+		if (((fpu_cookie>>16) & 0xfffe) == 16) {
+			__asm__ __volatile__ (
+					".chip	68060\n"
+				"	fmove%.l	fpcr,%0\n"
+#ifdef __mc68020__
+				"	.chip	68020"
+#else
+				"	.chip	68000"
+#endif
+				: "=d"(saved_fpcr)
+			);
+			fpcr_changed = true;
+
 			__asm__ __volatile__ (
 					".chip	68060\n"
 				"	fmove%.l	fpcr,d0\n"
 				"	andl	#~0x30,d0\n"
 				"	orb		#0x20,d0\n"
 				"	fmove%.l	d0,fpcr\n"
-#if defined(__mc68020__)
+#ifdef __mc68020__
 				"	.chip	68020"
 #else
 				"	.chip	68000"
@@ -178,10 +197,11 @@ static void I_InitFpu(void)
 				: /* clobbered registers */
 					"d0", "cc"
 			);
+
+			FixedMul = FixedMul060;
+			FixedDiv2 = FixedDiv2060;
 		}
 
-		FixedMul = FixedMul060;
-		FixedDiv2 = FixedDiv2060;
 		sysgame.cpu060 = true;
 	}
 #endif
@@ -199,10 +219,23 @@ static void I_InitFpu(void)
 
 void I_Shutdown (void)
 {
-	S_ShutDown ();
-	if (i_CDMusic) {
-		I_CDMusShutdown();
+#if defined(__MINT__) && !defined(__mcoldfire__)
+	if (fpcr_changed) {
+		__asm__ __volatile__ (
+				".chip	68060\n"
+			"	fmove%.l	%0,fpcr\n"
+#ifdef __mc68020__
+			"	.chip	68020"
+#else
+			"	.chip	68000"
+#endif
+			: /* no return value */
+			: "d"(saved_fpcr)
+			: "cc"
+		);
 	}
+#endif
+	S_ShutDown ();
 	I_ShutdownNetwork();
 	I_ShutdownAudio();
 	I_ShutdownGraphics();
